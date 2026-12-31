@@ -7,6 +7,7 @@ const MODEL_LOGO_MAP: Array<{ match: RegExp; key: string }> = [
   { match: /qwen/i, key: "qwen" },
   { match: /glm|z-ai/i, key: "glm" },
   { match: /minimax/i, key: "minimax" },
+  { match: /mimo/i, key: "minimax" },
   { match: /doubao/i, key: "doubao" },
   { match: /bytedance|seed/i, key: "bytedance" },
   { match: /openai|gpt/i, key: "openai" },

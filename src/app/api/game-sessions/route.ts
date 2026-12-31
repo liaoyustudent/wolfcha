@@ -1,12 +1,32 @@
 import { NextResponse } from "next/server";
-import { isDemoModeActiveServer } from "@/lib/demo-config-server";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { isGuestUser } from "@/lib/demo-mode";
-import {
-  type GameSessionLifecycleStatus,
-} from "@/lib/server-game-observability";
-import { ensureAdminClient, supabaseAdmin } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
+
+// 本地自玩模式：对局信息不再写 Supabase 数据库，改为本地 JSON 文件缓存。
+const DATA_DIR = path.join(process.cwd(), "data");
+const SESSIONS_FILE = path.join(DATA_DIR, "game-sessions.json");
+
+interface GameSessionRecord {
+  id: string;
+  user_id: string;
+  player_count: number;
+  difficulty: string | null;
+  completed: boolean;
+  lifecycle_status: "starting" | "running" | "failed" | "abandoned" | "completed";
+  started_at: string;
+  used_custom_key: boolean;
+  model_used: string | null;
+  region: string | null;
+  rounds_played: number;
+  duration_seconds: number;
+  winner: "wolf" | "villager" | null;
+  last_activity_at: string;
+  ended_at: string | null;
+}
 
 interface CreateSessionPayload {
   action: "create";
@@ -22,7 +42,7 @@ interface UpdateSessionPayload {
   action: "update";
   sessionId: string;
   accessToken?: string;
-  lifecycleStatus: GameSessionLifecycleStatus;
+  lifecycleStatus: GameSessionRecord["lifecycle_status"];
   winner?: "wolf" | "villager" | null;
   completed: boolean;
   roundsPlayed: number;
@@ -31,7 +51,7 @@ interface UpdateSessionPayload {
 
 type GameSessionPayload = CreateSessionPayload | UpdateSessionPayload;
 
-const LIFECYCLE_STATUSES: GameSessionLifecycleStatus[] = [
+const LIFECYCLE_STATUSES: GameSessionRecord["lifecycle_status"][] = [
   "starting",
   "running",
   "failed",
@@ -39,13 +59,13 @@ const LIFECYCLE_STATUSES: GameSessionLifecycleStatus[] = [
   "completed",
 ];
 
-function isLifecycleStatus(value: unknown): value is GameSessionLifecycleStatus {
-  return LIFECYCLE_STATUSES.includes(value as GameSessionLifecycleStatus);
+function isLifecycleStatus(value: unknown): value is GameSessionRecord["lifecycle_status"] {
+  return LIFECYCLE_STATUSES.includes(value as GameSessionRecord["lifecycle_status"]);
 }
 
 function canTransitionLifecycle(
-  current: GameSessionLifecycleStatus,
-  next: GameSessionLifecycleStatus,
+  current: GameSessionRecord["lifecycle_status"],
+  next: GameSessionRecord["lifecycle_status"],
 ): boolean {
   if (current === next) return true;
   if (current === "starting") return next === "running" || next === "failed" || next === "abandoned";
@@ -53,43 +73,22 @@ function canTransitionLifecycle(
   return false;
 }
 
-function isGuestUserIdSchemaError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-
-  const message = "message" in error && typeof error.message === "string"
-    ? error.message
-    : "";
-
-  return (
-    message.includes("invalid input syntax for type uuid")
-    || message.includes("uuid")
-  );
+async function readSessions(): Promise<GameSessionRecord[]> {
+  try {
+    const raw = await fs.readFile(SESSIONS_FILE, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as GameSessionRecord[]) : [];
+  } catch {
+    return [];
+  }
 }
 
-async function authenticateUser(request: Request, bodyToken?: string) {
-  const authHeader = request.headers.get("Authorization");
-  const token = authHeader ? authHeader.replace("Bearer ", "") : bodyToken;
-  if (!token) return null;
-
-  const {
-    data: { user },
-    error,
-  } = await supabaseAdmin.auth.getUser(token);
-  if (error || !user) return null;
-  return user;
+async function writeSessions(sessions: GameSessionRecord[]): Promise<void> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.writeFile(SESSIONS_FILE, JSON.stringify(sessions, null, 2), "utf8");
 }
 
 export async function POST(request: Request) {
-  try {
-    ensureAdminClient();
-  } catch (error) {
-    console.error(error);
-    return NextResponse.json(
-      { error: "Server misconfiguration: missing SUPABASE_SERVICE_ROLE_KEY" },
-      { status: 500 }
-    );
-  }
-
   let payload: GameSessionPayload;
   try {
     payload = (await request.json()) as GameSessionPayload;
@@ -97,22 +96,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
   }
 
-  const bodyToken = payload.action === "update" ? payload.accessToken : undefined;
-  const user = await authenticateUser(request, bodyToken);
-
-  const guestId = request.headers.get("x-guest-id") || request.headers.get("X-Guest-Id");
-  const demoActive = await isDemoModeActiveServer();
-  const isValidGuest = demoActive && guestId && isGuestUser(guestId);
-
-  if (!user && !isValidGuest) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const effectiveUserId = user?.id ?? guestId!;
+  const guestId = request.headers.get("x-guest-id") || request.headers.get("X-Guest-Id") || "local";
+  const effectiveUserId = isGuestUser(guestId) ? guestId : `guest_${guestId}`;
 
   if (payload.action === "create") {
     const nowIso = new Date().toISOString();
-    const insertData = {
+    const record: GameSessionRecord = {
+      id: randomUUID(),
       user_id: effectiveUserId,
       player_count: payload.playerCount,
       difficulty: payload.difficulty || null,
@@ -120,68 +110,44 @@ export async function POST(request: Request) {
       lifecycle_status: "starting",
       started_at: nowIso,
       used_custom_key: payload.usedCustomKey,
-      credit_authorized: false,
       model_used: payload.modelUsed || null,
-      user_email: payload.userEmail || null,
       region: payload.region || null,
+      rounds_played: 0,
+      duration_seconds: 0,
+      winner: null,
       last_activity_at: nowIso,
+      ended_at: null,
     };
 
-    const { data, error: insertError } = await supabaseAdmin
-      .from("game_sessions")
-      .insert(insertData as never)
-      .select("id")
-      .single();
+    const sessions = await readSessions();
+    sessions.push(record);
+    await writeSessions(sessions);
 
-    if (insertError || !data) {
-      console.error("[game-sessions] Insert error:", insertError);
-      if (!user && isGuestUserIdSchemaError(insertError)) {
-        return NextResponse.json(
-          {
-            error: "Guest session tracking is unavailable",
-            reason: "guest_user_id_not_supported",
-          },
-          { status: 500 }
-        );
-      }
-      return NextResponse.json({ error: "Failed to create game session" }, { status: 500 });
-    }
-
-    return NextResponse.json({ success: true, sessionId: (data as { id: string }).id });
+    return NextResponse.json({ success: true, sessionId: record.id });
   }
 
   if (payload.action === "update") {
     if (!isLifecycleStatus(payload.lifecycleStatus)) {
       return NextResponse.json({ error: "Invalid lifecycle status" }, { status: 400 });
     }
+
     const nowIso = new Date().toISOString();
     const isCompleted = payload.lifecycleStatus === "completed";
     const isTerminal = ["failed", "abandoned", "completed"].includes(payload.lifecycleStatus);
-    const { data: currentSession, error: currentSessionError } = await supabaseAdmin
-      .from("game_sessions")
-      .select("lifecycle_status")
-      .eq("id", payload.sessionId)
-      .eq("user_id", effectiveUserId)
-      .maybeSingle();
 
-    if (currentSessionError) {
-      console.error("[game-sessions] Read error:", currentSessionError);
-      return NextResponse.json({ error: "Failed to read game session" }, { status: 500 });
-    }
-    if (!currentSession) {
+    const sessions = await readSessions();
+    const idx = sessions.findIndex((s) => s.id === payload.sessionId && s.user_id === effectiveUserId);
+    if (idx === -1) {
       return NextResponse.json({ error: "Game session not found" }, { status: 404 });
     }
-    const currentStatus = (currentSession as {
-      lifecycle_status: GameSessionLifecycleStatus;
-    }).lifecycle_status;
-    if (!canTransitionLifecycle(currentStatus, payload.lifecycleStatus)) {
-      return NextResponse.json(
-        { error: "Invalid lifecycle transition" },
-        { status: 409 },
-      );
+
+    const current = sessions[idx];
+    if (!canTransitionLifecycle(current.lifecycle_status, payload.lifecycleStatus)) {
+      return NextResponse.json({ error: "Invalid lifecycle transition" }, { status: 409 });
     }
 
-    const updateData = {
+    sessions[idx] = {
+      ...current,
       winner: isCompleted ? payload.winner ?? null : null,
       completed: isCompleted,
       lifecycle_status: payload.lifecycleStatus,
@@ -191,25 +157,7 @@ export async function POST(request: Request) {
       ended_at: isTerminal ? nowIso : null,
     };
 
-    const { data: updatedSession, error: updateError } = await supabaseAdmin
-      .from("game_sessions")
-      .update(updateData as never)
-      .eq("id", payload.sessionId)
-      .eq("user_id", effectiveUserId)
-      .eq("lifecycle_status", currentStatus)
-      .select("id")
-      .maybeSingle();
-
-    if (updateError) {
-      console.error("[game-sessions] Update error:", updateError);
-      return NextResponse.json({ error: "Failed to update game session" }, { status: 500 });
-    }
-    if (!updatedSession) {
-      return NextResponse.json(
-        { error: "Game session changed concurrently" },
-        { status: 409 },
-      );
-    }
+    await writeSessions(sessions);
 
     return NextResponse.json({ success: true });
   }

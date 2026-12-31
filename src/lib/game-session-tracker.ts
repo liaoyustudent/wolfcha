@@ -5,10 +5,9 @@
  * 所有写操作统一走服务端 API，避免依赖客户端数据库权限或策略。
  */
 
-import { supabase } from "@/lib/supabase";
 import { fetchDemoModeConfigClient } from "@/lib/demo-config";
 import { getGuestId } from "@/lib/demo-mode";
-import { fetchWithTimeout, withTimeout } from "@/lib/request-timeout";
+import { fetchWithTimeout } from "@/lib/request-timeout";
 
 export interface GameSessionConfig {
   playerCount: number;
@@ -47,7 +46,6 @@ let state: SessionState = createInitialState();
 
 // 防抖：避免短时间内重复同步
 const SYNC_DEBOUNCE_MS = 5000;
-const SESSION_READ_TIMEOUT_MS = 10_000;
 const SESSION_API_TIMEOUT_MS = 15_000;
 const AUTHORIZED_SESSION_ACTOR_ID = "authorized_session";
 
@@ -78,17 +76,9 @@ async function parseJsonObject(response: Response): Promise<Record<string, unkno
   return isRecord(json) ? json : {};
 }
 
+// 本地自玩模式：无登录，恒返回 null（走游客身份），不再查询 Supabase。
 async function getAccessToken(): Promise<string | null> {
-  try {
-    const { data, error } = await withTimeout(
-      supabase.auth.getSession(),
-      SESSION_READ_TIMEOUT_MS,
-    );
-    if (error) return null;
-    return data.session?.access_token ?? null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 async function createSessionViaApi(payload: {
@@ -180,38 +170,18 @@ export const gameSessionTracker = {
         startTime: Date.now(),
         config,
         sessionId: config.sessionId,
-        // 该 session 已由 /api/credits/consume 鉴权并创建，先允许追踪继续；
-        // 本地用户 ID 随后补齐，不让一次 Auth 网络请求阻塞开局。
+        // 本地自玩：直接以本地用户身份继续追踪，无需等待 Auth 网络请求。
         userId: AUTHORIZED_SESSION_ACTOR_ID,
         lastSyncTime: Date.now(),
       };
-      const authorizedSessionId = config.sessionId;
-      void withTimeout(supabase.auth.getSession(), SESSION_READ_TIMEOUT_MS)
-        .then(({ data }) => {
-          if (state.sessionId === authorizedSessionId && data.session?.user.id) {
-            state.userId = data.session.user.id;
-          }
-        })
-        .catch(() => undefined);
-      console.log("[game-session] Reusing authorized session:", config.sessionId);
+      console.log("[game-session] Reusing session:", config.sessionId);
       return config.sessionId;
     }
 
-    // 仅从本地 session 获取身份；服务端 API 仍负责真正鉴权。
-    const sessionResult = await withTimeout(
-      supabase.auth.getSession(),
-      SESSION_READ_TIMEOUT_MS,
-    ).catch(() => null);
-    const user = sessionResult?.data.session?.user ?? null;
-    const demoConfig = await fetchDemoModeConfigClient();
-    const demoActive = demoConfig.active;
-
-    let effectiveUserId: string | null = user?.id ?? null;
-    if (!effectiveUserId && demoActive) {
-      effectiveUserId = getGuestId();
-    }
+    // 本地自玩模式：无需登录身份，直接以游客身份开始会话追踪。
+    const effectiveUserId = getGuestId();
     if (!effectiveUserId) {
-      console.log("[game-session] No authenticated user, skipping session tracking");
+      console.log("[game-session] No guest id, skipping session tracking");
       return null;
     }
 
@@ -227,16 +197,14 @@ export const gameSessionTracker = {
       ? `${navigator.language || "unknown"}|${Intl.DateTimeFormat().resolvedOptions().timeZone || "unknown"}`
       : null;
 
-    const isGuestSession = !user;
-
     const apiCreate = await createSessionViaApi({
       playerCount: config.playerCount,
       difficulty: config.difficulty,
       usedCustomKey: config.usedCustomKey,
       modelUsed: config.modelUsed,
-      userEmail: user?.email || null,
+      userEmail: null,
       region,
-      guestId: isGuestSession ? effectiveUserId : undefined,
+      guestId: effectiveUserId,
     });
 
     if (apiCreate.ok) {
@@ -247,18 +215,10 @@ export const gameSessionTracker = {
       return sessionId;
     }
 
-    if (isGuestSession) {
-      console.error("[game-session] Failed to create guest session via API:", {
-        apiError: toErrorDebugObject(apiCreate.error),
-        apiStatus: apiCreate.status,
-      });
-      return null;
-    }
-
-    console.error("[game-session] Failed to create session via API:", {
-      apiError: toErrorDebugObject(apiCreate.error),
-      apiStatus: apiCreate.status,
-    });
+    // 本地文件写入失败属预期外情况，静默降级不阻断游戏。
+    console.log(
+      "[game-session] Session tracking unavailable (local file write failed), continuing without session",
+    );
     return null;
   },
 
@@ -361,13 +321,6 @@ export const gameSessionTracker = {
       startTime: startedAt,
       lastSyncTime: 0,
     };
-    void withTimeout(supabase.auth.getSession(), SESSION_READ_TIMEOUT_MS)
-      .then(({ data }) => {
-        if (state.sessionId === sessionId && data.session?.user.id) {
-          state.userId = data.session.user.id;
-        }
-      })
-      .catch(() => undefined);
   },
 
   /**

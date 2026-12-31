@@ -71,7 +71,7 @@ test("旧 TTS 加载失败不能清掉已开始的新语音任务", async () => 
   } finally { h.restore(); }
 });
 
-test("缓冲 TTS 仅使用自有语音 Key，并按已配置的 Key 选择服务商", async () => {
+test("缓冲 TTS 仅使用 MiMo 语音 Key", async () => {
   const h = await setup();
   const { makeAudioTaskId } = await import("./audio-manager");
   const originalFetch = globalThis.fetch;
@@ -111,47 +111,31 @@ test("缓冲 TTS 仅使用自有语音 Key，并按已配置的 Key 选择服务
   internals.getDurationMs = async () => 0;
 
   try {
-    assert.equal(makeAudioTaskId("voice", "台词", "tokendance"), "tokendance::voice::台词");
-    assert.equal(makeAudioTaskId("voice", "台词"), "minimax::voice::台词");
+    assert.equal(makeAudioTaskId("voice", "台词", "mimo"), "mimo::voice::台词");
+    assert.equal(makeAudioTaskId("voice", "台词"), "mimo::voice::台词");
 
     const task: AudioTask = {
       id: "custom-default",
       text: "请投 3 号",
-      voiceId: "male-qn-jingying",
+      voiceId: "苏打",
       playerId: "player",
     };
-    await assert.rejects(internals.fetchAndCache(task), /requires your own/);
+    await assert.rejects(internals.fetchAndCache(task), /requires your MiMo/);
     assert.equal(requests.length, 0);
 
     values.set("wolfcha_model_source", "custom");
     values.set("wolfcha_model_source_explicit_v1", "true");
-    values.set("wolfcha_tokendance_api_key", "user-tokendance-key");
+    values.set("wolfcha_mimo_api_key", "user-mimo-key");
     await internals.fetchAndCache(task);
-    await internals.fetchAndCache({
-      id: "tokendance-explicit",
-      text: "我选择 5 号",
-      voiceId: "male-qn-jingying",
-      playerId: "player",
-      ttsProvider: "minimax", // 没有 MiniMax Key 时使用已有的 TokenDance Key。
-    });
 
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 1);
     assert.equal(requests[0].url, "/api/tts");
     assert.deepEqual(JSON.parse(requests[0].body ?? "{}"), {
       text: "请投 3 号",
-      voiceId: "male-qn-jingying",
-      ttsProvider: "tokendance",
+      voiceId: "苏打",
+      ttsProvider: "mimo",
     });
-    assert.equal(requests[0].headers.get("X-Tokendance-Api-Key"), "user-tokendance-key");
-    assert.equal(JSON.parse(requests[1].body ?? "{}").ttsProvider, "tokendance");
-
-    values.delete("wolfcha_tokendance_api_key");
-    values.set("wolfcha_minimax_api_key", "user-minimax-key");
-    values.set("wolfcha_minimax_group_id", "user-group");
-    await internals.fetchAndCache({ ...task, id: "minimax-key", ttsProvider: "tokendance" });
-    assert.equal(JSON.parse(requests[2].body ?? "{}").ttsProvider, "minimax");
-    assert.equal(requests[2].headers.get("X-Minimax-Api-Key"), "user-minimax-key");
-    assert.equal(requests[2].headers.get("X-Minimax-Group-Id"), "user-group");
+    assert.equal(requests[0].headers.get("X-Mimo-Api-Key"), "user-mimo-key");
   } finally {
     globalThis.fetch = originalFetch;
     if (originalWindowDescriptor) {

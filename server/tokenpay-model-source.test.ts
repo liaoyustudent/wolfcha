@@ -59,19 +59,16 @@ test("旧版本自动写入的 project 不会覆盖已连接的 TokenPay", () =>
   );
 });
 
-test("TokenPay 暂停角色配音，即使本地保存了自有语音 Key", () => {
+test("TokenPay 暂停角色配音，即使本地保存了 MiMo Key", () => {
   assert.equal(resolveAiVoiceAvailability("project", false), false);
-  assert.equal(resolveAiVoiceAvailability("project", true, true), false);
+  assert.equal(resolveAiVoiceAvailability("project", true), false);
   assert.equal(resolveAiVoiceAvailability("tokenpay", false), false);
   assert.equal(resolveAiVoiceAvailability("tokenpay", true), false);
-  assert.equal(resolveAiVoiceAvailability("tokenpay", false, true), false);
-  assert.equal(resolveAiVoiceAvailability("tokenpay", true, true), false);
   assert.equal(resolveAiVoiceAvailability("custom", false), false);
   assert.equal(resolveAiVoiceAvailability("custom", true), true);
-  assert.equal(resolveAiVoiceAvailability("custom", false, true), true);
 });
 
-test("项目 Key、TokenPay 和未配置语音 Key 的自有 Key 模式都不会发起 TTS 请求", async () => {
+test("项目 Key、TokenPay 和未配置 MiMo Key 的自有 Key 模式都不会发起 TTS 请求", async () => {
   const { audioManager } = await import("@/lib/audio-manager");
   const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
   const originalFetch = globalThis.fetch;
@@ -111,12 +108,10 @@ test("项目 Key、TokenPay 和未配置语音 Key 的自有 Key 模式都不会
     ] as const) {
       setModelSource(source);
       if (hasVoiceKeys) {
-        values.set("wolfcha_minimax_api_key", "test-minimax-key");
-        values.set("wolfcha_minimax_group_id", "test-group-id");
-        values.set("wolfcha_tokendance_api_key", "test-tokendance-key");
+        values.set("wolfcha_mimo_api_key", "test-mimo-key");
       }
       assert.equal(audioManager.isEnabled(), false);
-      for (const ttsProvider of ["minimax", "tokendance"] as const) {
+      for (const ttsProvider of ["mimo"] as const) {
         const task = {
           id: `tokenpay-no-tts-${hasVoiceKeys}-${ttsProvider}`,
           text: "测试",
@@ -161,45 +156,30 @@ test("legacy key settings migrate to exactly one model source", () => {
   assert.equal(resolveModelSource({}), "project");
 });
 
-test("TokenPay、总结和复盘默认使用 DeepSeek V4.1 Flash", () => {
+test("默认使用 MiMo Flash（玩家）与 MiMo Pro（上帝）", () => {
   const builtInModel = AVAILABLE_MODELS[0];
-  const selectableModel = ALL_MODELS.find(
-    (model) => model.model === MODEL_IDS.tokendance.deepseekV41Flash,
+  const proModel = ALL_MODELS.find(
+    (model) => model.model === MODEL_IDS.mimo.pro,
   );
 
-  assert.equal(builtInModel.model, "deepseek-v4.1-flash");
-  assert.equal(SUMMARY_MODEL, builtInModel.model);
-  assert.equal(REVIEW_MODEL, builtInModel.model);
-  assert.deepEqual(builtInModel.reasoning, { enabled: false });
-  assert.deepEqual(selectableModel?.reasoning, { enabled: false });
+  assert.equal(builtInModel.model, MODEL_IDS.mimo.flash);
+  assert.equal(SUMMARY_MODEL, MODEL_IDS.mimo.pro);
+  assert.equal(REVIEW_MODEL, MODEL_IDS.mimo.pro);
+  assert.equal(builtInModel.provider, "mimo");
+  assert.equal(proModel?.provider, "mimo");
 });
 
-test("TokenPay 会同时归一化旧存档的模型与 Provider", async () => {
-  const { resolveRequestModelForSource } = await import("@/lib/llm");
-  assert.deepEqual(
-    resolveRequestModelForSource(
-      "tokenpay",
-      MODEL_IDS.zenmux.geminiFlashLite,
-      "zenmux",
-    ),
-    {
-      model: MODEL_IDS.tokendance.deepseekV41Flash,
-      provider: "tokendance",
-    },
-  );
-});
-
-test("自定义 Key 仍保留用户显式选择的 Provider", async () => {
+test("自定义 Key 保留用户显式选择的 Provider", async () => {
   const { resolveRequestModelForSource } = await import("@/lib/llm");
   assert.deepEqual(
     resolveRequestModelForSource(
       "custom",
-      MODEL_IDS.zenmux.geminiFlashLite,
-      "zenmux",
+      MODEL_IDS.mimo.pro,
+      "mimo",
     ),
     {
-      model: MODEL_IDS.zenmux.geminiFlashLite,
-      provider: "zenmux",
+      model: MODEL_IDS.mimo.pro,
+      provider: "mimo",
     },
   );
 });

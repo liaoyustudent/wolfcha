@@ -2206,6 +2206,15 @@
       "note": "DeepSeek / Qwen / Kimi, etc.",
       "short": "Dashscope"
     },
+    "mimo": {
+      "label": "MiMo API Key",
+      "placeholder": "Optional: Xiaomi MiMo (MiMo-V2.6, etc.)",
+      "hide": "Hide MiMo API Key",
+      "show": "Show MiMo API Key",
+      "get": "Get MiMo Key",
+      "note": "MiMo-V2.6-Pro / flash, etc.",
+      "short": "MiMo"
+    },
     "tokendance": {
       "label": "TokenDance API Key",
       "placeholder": "Enter TokenDance API Key",

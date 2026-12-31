@@ -1,20 +1,9 @@
-import { supabase } from "@/lib/supabase";
 import { readGuestIdFromStorage, getGuestId } from "@/lib/demo-mode";
 import { fetchDemoModeConfigClient } from "@/lib/demo-config";
-import { withTimeout } from "@/lib/request-timeout";
-
-const AUTH_SESSION_TIMEOUT_MS = 10_000;
 
 export async function getAuthHeaders(): Promise<Record<string, string>> {
-  try {
-    const { data } = await withTimeout(
-      supabase.auth.getSession(),
-      AUTH_SESSION_TIMEOUT_MS,
-    );
-    const token = data?.session?.access_token;
-    if (token) return { Authorization: `Bearer ${token}` };
-  } catch {}
-
+  // 本地自玩模式：跳过 supabase 登录会话查询（假 Supabase 连不上，会白白等待 10 秒超时），
+  // 直接返回游客身份，避免每个 LLM 请求都延迟且偶发 401。
   const existingGuestId = readGuestIdFromStorage();
   if (existingGuestId) {
     return { "X-Guest-Id": existingGuestId };

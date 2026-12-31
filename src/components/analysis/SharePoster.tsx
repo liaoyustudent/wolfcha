@@ -1,7 +1,6 @@
 "use client";
 
 import { forwardRef, useState, useEffect } from "react";
-import { QRCodeSVG } from "qrcode.react";
 import { Crown, Scroll } from "lucide-react";
 import type { GameAnalysisData } from "@/types/analysis";
 import { ROLE_NAMES } from "./constants";
@@ -14,9 +13,6 @@ interface SharePosterProps {
   mode?: PosterMode;
   overrideTag?: string | null;
 }
-
-const SITE_URL = "wolf-cha.com";
-const SITE_FULL_URL = "https://wolf-cha.com";
 
 const ROLE_PORTRAITS: Record<string, string> = {
   Werewolf: "/lihui/wolf.png",
@@ -305,17 +301,9 @@ export const SharePoster = forwardRef<HTMLDivElement, SharePosterProps>(
           </div>
         )}
 
-        {/* Footer with QR Code */}
+        {/* Footer (external links removed) */}
         <div className="px-4 py-4 bg-[#0a0908] border-t border-[#c5a059]/10 mt-auto">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-[#c5a059] font-bold tracking-wider text-sm">{SITE_URL}</div>
-              <div className="text-[9px] text-white/40 mt-0.5">扫码加入猹杀</div>
-            </div>
-            <div className="bg-white p-1.5 rounded">
-              <QRCodeSVG value={SITE_FULL_URL} size={52} level="M" bgColor="#ffffff" fgColor="#1a1614" />
-            </div>
-          </div>
+          <div className="text-[#c5a059] font-bold tracking-wider text-sm">WOLFCHA</div>
         </div>
       </div>
     );

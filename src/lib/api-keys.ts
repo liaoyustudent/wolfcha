@@ -4,11 +4,13 @@ import {
   GENERATOR_MODEL,
   SUMMARY_MODEL,
   REVIEW_MODEL,
+  MIMO_GOD_MODEL,
 } from "@/types/game";
 
 const ZENMUX_API_KEY_STORAGE = "wolfcha_zenmux_api_key";
 const DASHSCOPE_API_KEY_STORAGE = "wolfcha_dashscope_api_key";
 const TOKENDANCE_API_KEY_STORAGE = "wolfcha_tokendance_api_key";
+const MIMO_API_KEY_STORAGE = "wolfcha_mimo_api_key";
 const TOKENPAY_CONNECTED_STORAGE = "wolfcha_tokenpay_connected";
 const LAST_AUTH_USER_ID_STORAGE = "wolfcha_last_auth_user_id";
 const MODEL_SOURCE_STORAGE = "wolfcha_model_source";
@@ -23,6 +25,7 @@ const REVIEW_MODEL_STORAGE = "wolfcha_review_model";
 const VALIDATED_ZENMUX_KEY_STORAGE = "wolfcha_validated_zenmux_key";
 const VALIDATED_DASHSCOPE_KEY_STORAGE = "wolfcha_validated_dashscope_key";
 const VALIDATED_TOKENDANCE_KEY_STORAGE = "wolfcha_validated_tokendance_key";
+const VALIDATED_MIMO_KEY_STORAGE = "wolfcha_validated_mimo_key";
 export const TOKENDANCE_BASE_URL = "https://tokendance.space/gateway/v1";
 export const MODEL_SOURCE_CHANGE_EVENT = "wolfcha:model-source-change";
 
@@ -31,13 +34,13 @@ export type ModelSource = "project" | "tokenpay" | "custom";
 export function resolveAiVoiceAvailability(
   source: ModelSource,
   hasCustomTtsKey: boolean,
-  hasCustomTokendanceKey = false,
+  _hasCustomTokendanceKey = false,
 ): boolean {
-  return source === "custom" && (hasCustomTtsKey || hasCustomTokendanceKey);
+  return source === "custom" && hasCustomTtsKey;
 }
 
 export function isAiVoiceAvailable(): boolean {
-  return resolveAiVoiceAvailability(getModelSource(), hasMinimaxKey(), hasTokendanceKey());
+  return resolveAiVoiceAvailability(getModelSource(), hasMimoKey());
 }
 
 function canUseStorage(): boolean {
@@ -82,6 +85,26 @@ export function getTokendanceApiKey(): string {
 
 export function getTokendanceBaseUrl(): string {
   return TOKENDANCE_BASE_URL;
+}
+
+export function getMimoApiKey(): string {
+  return readStorage(MIMO_API_KEY_STORAGE);
+}
+
+export function setMimoApiKey(key: string) {
+  writeStorage(MIMO_API_KEY_STORAGE, key);
+}
+
+export function hasMimoKey(): boolean {
+  return Boolean(getMimoApiKey());
+}
+
+export function getValidatedMimoKey(): string {
+  return readStorage(VALIDATED_MIMO_KEY_STORAGE);
+}
+
+export function setValidatedMimoKey(key: string) {
+  writeStorage(VALIDATED_MIMO_KEY_STORAGE, key);
 }
 
 export function setMinimaxApiKey(key: string) {
@@ -203,7 +226,7 @@ export function hasMinimaxKey(): boolean {
 }
 
 function hasLocalLlmKey(): boolean {
-  return hasZenmuxKey() || hasDashscopeKey() || hasTokendanceKey();
+  return hasMimoKey();
 }
 
 export function resolveModelSource(options: {
@@ -270,9 +293,7 @@ export function isTokenPayActive(): boolean {
 // When custom key is enabled, keep model within providers that have keys.
 function resolveModelWhenCustomEnabled(preferred: string, fallbackPreferred: string): string {
   const allowedProviders = new Set<(typeof ALL_MODELS)[number]["provider"]>();
-  if (hasZenmuxKey()) allowedProviders.add("zenmux");
-  if (hasDashscopeKey()) allowedProviders.add("dashscope");
-  if (hasTokendanceKey()) allowedProviders.add("tokendance");
+  if (hasMimoKey()) allowedProviders.add("mimo");
 
   if (allowedProviders.size === 0) return preferred;
 
@@ -282,6 +303,12 @@ function resolveModelWhenCustomEnabled(preferred: string, fallbackPreferred: str
   const allowedSet = new Set(allowedPool.map((ref) => ref.model));
   if (preferred && allowedSet.has(preferred)) return preferred;
   if (fallbackPreferred && allowedSet.has(fallbackPreferred)) return fallbackPreferred;
+
+  // 仅使用 MiMo Key，上帝/主持侧默认用 Pro。
+  if (allowedProviders.has("mimo") && allowedSet.has(MIMO_GOD_MODEL)) {
+    return MIMO_GOD_MODEL;
+  }
+
   return allowedPool[0].model;
 }
 
@@ -397,6 +424,7 @@ export function clearApiKeys() {
   window.localStorage.removeItem(ZENMUX_API_KEY_STORAGE);
   window.localStorage.removeItem(DASHSCOPE_API_KEY_STORAGE);
   window.localStorage.removeItem(TOKENDANCE_API_KEY_STORAGE);
+  window.localStorage.removeItem(MIMO_API_KEY_STORAGE);
   window.localStorage.removeItem(MINIMAX_API_KEY_STORAGE);
   window.localStorage.removeItem(MINIMAX_GROUP_ID_STORAGE);
   window.localStorage.removeItem(SELECTED_MODELS_STORAGE);
@@ -406,6 +434,7 @@ export function clearApiKeys() {
   window.localStorage.removeItem(VALIDATED_ZENMUX_KEY_STORAGE);
   window.localStorage.removeItem(VALIDATED_DASHSCOPE_KEY_STORAGE);
   window.localStorage.removeItem(VALIDATED_TOKENDANCE_KEY_STORAGE);
+  window.localStorage.removeItem(VALIDATED_MIMO_KEY_STORAGE);
   window.localStorage.removeItem("wolfcha_tokendance_base_url");
   window.localStorage.removeItem("wolfcha_validated_tokendance_base_url");
   setModelSource(isTokenPayConnected() ? "tokenpay" : "project");
@@ -449,30 +478,16 @@ export async function validateApiKeyBalance(): Promise<KeyValidationResult> {
     }
   }
 
-  const zenmuxKey = getZenmuxApiKey();
-  const dashscopeKey = getDashscopeApiKey();
-  const tokendanceKey = getTokendanceApiKey();
-  const tokendanceBaseUrl = getTokendanceBaseUrl();
-  if (!zenmuxKey && !dashscopeKey && !tokendanceKey) {
-    return { valid: false, error: "未配置任何 API Key", errorCode: "no_key" };
+  const mimoKey = getMimoApiKey();
+  if (!mimoKey) {
+    return { valid: false, error: "未配置 MiMo API Key", errorCode: "no_key" };
   }
 
   try {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
-    if (zenmuxKey) {
-      headers["X-Zenmux-Api-Key"] = zenmuxKey;
-    }
-    if (dashscopeKey) {
-      headers["X-Dashscope-Api-Key"] = dashscopeKey;
-    }
-    if (tokendanceKey) {
-      headers["X-Tokendance-Api-Key"] = tokendanceKey;
-    }
-    if (tokendanceBaseUrl) {
-      headers["X-Tokendance-Base-Url"] = tokendanceBaseUrl;
-    }
+    headers["X-Mimo-Api-Key"] = mimoKey;
 
     const response = await fetch("/api/validate-key", {
       method: "POST",

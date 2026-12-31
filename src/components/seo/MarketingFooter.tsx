@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import { GithubLogo } from "@phosphor-icons/react";
 
 export function MarketingFooter() {
   const t = useTranslations("seo.footer");
@@ -20,17 +19,6 @@ export function MarketingFooter() {
             <p className="max-w-xs text-sm text-[var(--text-secondary)] mb-6">
               {t("slogan")}
             </p>
-            <div className="flex gap-4">
-              <a
-                href="https://github.com/oil-oil/wolfcha"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
-              >
-                <GithubLogo size={24} />
-                <span className="sr-only">GitHub</span>
-              </a>
-            </div>
           </div>
 
           <div>
@@ -65,16 +53,6 @@ export function MarketingFooter() {
                 <Link href="/how-to-play" className="hover:text-[var(--color-gold-dark)] transition-colors">
                   {tNav("howTo")}
                 </Link>
-              </li>
-              <li>
-                <a 
-                  href="https://github.com/oil-oil/wolfcha/issues" 
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-[var(--color-gold-dark)] transition-colors"
-                >
-                  Report Issue
-                </a>
               </li>
             </ul>
           </div>

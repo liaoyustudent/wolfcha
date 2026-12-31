@@ -7,16 +7,6 @@ import {
 import { ALL_MODELS, PROJECT_MODELS } from "@/types/game";
 import { randomUUID } from "node:crypto";
 import { applyTokenDanceResponseFormat } from "@/lib/tokendance-response-format";
-import {
-  getConnectedTokenPayApiKey,
-  getTokenPayAppUrl,
-  getTokenPayGatewayUrl,
-  markTokenPayConnectionForReauthorization,
-  readTokenPayRecoveryAction,
-  TOKENPAY_MODE_HEADER,
-  TOKENPAY_RECOVERY_HEADER,
-  type TokenPayRecoveryAction,
-} from "@/lib/tokenpay";
 import { Agent, setGlobalDispatcher } from "undici";
 import {
   applyDeepSeekPromptScope,
@@ -46,6 +36,10 @@ const ZENMUX_API_URL = ZENMUX_CHAT_COMPLETIONS_URL;
 const DASHSCOPE_API_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 const DASHSCOPE_CHAT_COMPLETIONS_URL = `${DASHSCOPE_API_BASE_URL}/chat/completions`;
 
+// 小米 MiMo 官方 OpenAI 兼容端点（可被环境变量覆盖，便于使用自有中转）
+const MIMO_API_BASE_URL = process.env.MIMO_BASE_URL || "https://token-plan-cn.xiaomimimo.com/v1";
+const MIMO_CHAT_COMPLETIONS_URL = `${MIMO_API_BASE_URL}/chat/completions`;
+
 // API 调用超时时间（毫秒）
 const API_TIMEOUT_MS = 60000;
 const MAX_BATCH_REQUESTS = 12;
@@ -54,7 +48,7 @@ const REQUEST_ID_HEADER = "X-Request-ID";
 const ATTEMPT_ID_HEADER = "X-Attempt-ID";
 const ATTEMPT_HEADER = "X-Attempt";
 
-type Provider = "zenmux" | "dashscope" | "tokendance";
+type Provider = "zenmux" | "dashscope" | "tokendance" | "mimo";
 
 type AttemptContext = {
   userId: string;
@@ -412,6 +406,7 @@ async function runBatchItem(
   headerDashscopeKey: string | null,
   headerTokendanceKey: string | null,
   headerTokendanceBaseUrl: string | null,
+  headerMimoKey: string | null,
   meta: RequestMeta,
 ): Promise<
   | { ok: true; data: unknown }
@@ -420,7 +415,7 @@ async function runBatchItem(
       status: number;
       error: string;
       details?: unknown;
-      recoveryAction?: TokenPayRecoveryAction;
+      recoveryAction?: string;
     }
 > {
   const {
@@ -441,8 +436,9 @@ async function runBatchItem(
     return { ok: false, status: 400, error: "Batch request does not support stream=true" };
   }
 
+  // 仅允许 MiMo provider；任何其他 provider 值都会被纠正为模型实际对应的 provider（即 mimo）。
   const modelProvider: Provider | null =
-    provider === "dashscope" || provider === "zenmux" || provider === "tokendance" ? provider : getProviderForModel(model);
+    provider === "mimo" ? provider : getProviderForModel(model);
   if (!modelProvider) {
     return { ok: false, status: 400, error: `Unknown model: ${String(model ?? "").trim() || "unknown"}` };
   }
@@ -475,9 +471,12 @@ async function runBatchItem(
     if (modelProvider === "tokendance" && !headerTokendanceKey) {
       return { ok: false, status: 401, error: "此模型需要您提供 TokenDance Key" };
     }
+    if (modelProvider === "mimo" && !headerMimoKey) {
+      return { ok: false, status: 401, error: "此模型需要您提供 MiMo API Key" };
+    }
   }
 
-  const hasAnyCustomKeyHeader = Boolean((headerApiKey ?? "").trim() || (headerDashscopeKey ?? "").trim() || (headerTokendanceKey ?? "").trim());
+  const hasAnyCustomKeyHeader = Boolean((headerApiKey ?? "").trim() || (headerDashscopeKey ?? "").trim() || (headerTokendanceKey ?? "").trim() || (headerMimoKey ?? "").trim());
 
   const modelRefOverride = getModelRef(model);
   const normalizedTemperature =
@@ -596,7 +595,7 @@ async function runBatchItem(
       return { ok: false, status: 401, error: "已启用自定义 Key，但未提供 TokenDance Key（已拒绝回退到系统 Key）" };
     }
     const tokendanceApiKey = headerTokendanceKey || process.env.TOKENDANCE_API_KEY;
-    const tokendanceBaseUrl = headerTokendanceBaseUrl || getTokenPayGatewayUrl();
+    const tokendanceBaseUrl = headerTokendanceBaseUrl || process.env.TOKENDANCE_BASE_URL;
     if (!tokendanceApiKey || !tokendanceBaseUrl) {
       return { ok: false, status: 500, error: "TOKENDANCE_API_KEY or TOKENDANCE_BASE_URL not configured on server" };
     }
@@ -639,7 +638,6 @@ async function runBatchItem(
         headers: {
           Authorization: `Bearer ${tokendanceApiKey}`,
           "Content-Type": "application/json",
-          "X-App-URL": getTokenPayAppUrl(),
         },
         body: JSON.stringify(requestBody),
         signal: controller.signal,
@@ -650,7 +648,6 @@ async function runBatchItem(
 
     if (!response.ok) {
       const errorText = await response.text();
-      const recoveryAction = readTokenPayRecoveryAction(response);
       let parsed: unknown = undefined;
       try {
         parsed = JSON.parse(errorText);
@@ -662,7 +659,65 @@ async function runBatchItem(
         status: response.status,
         error: `TokenDance error: ${response.status}`,
         details: parsed ?? errorText,
-        ...(recoveryAction ? { recoveryAction } : {}),
+      };
+    }
+
+    try {
+      const result = await response.json();
+      await recordAttempt(context, "success", responseUsage(result));
+      return { ok: true, data: result };
+    } catch (error) {
+      await recordAttempt(context, "error", { errorCode: "invalid_response" });
+      throw error;
+    }
+  }
+
+  if (modelProvider === "mimo") {
+    if (hasAnyCustomKeyHeader && !headerMimoKey) {
+      return { ok: false, status: 401, error: "已启用自定义 Key，但未提供 MiMo API Key（已拒绝回退到系统 Key）" };
+    }
+    const mimoApiKey = headerMimoKey || process.env.MIMO_API_KEY;
+    if (!mimoApiKey) {
+      return { ok: false, status: 500, error: "MIMO_API_KEY not configured on server" };
+    }
+
+    const requestBody: Record<string, unknown> = {
+      model,
+      messages: processedMessages,
+      temperature: cappedTemperature,
+      // 关闭 MiMo 思考模式：否则 flash/pro 会把答案写进 reasoning_content 而 content 为空，
+      // 导致前端解析不到正文、游戏卡在加载态；关闭后响应速度也显著提升。
+      reasoning: { enabled: false },
+    };
+
+    if (typeof max_tokens === "number" && Number.isFinite(max_tokens)) {
+      requestBody.max_tokens = Math.max(16, Math.floor(max_tokens));
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+
+    let response: Response;
+    try {
+      response = await fetchProvider(MIMO_CHAT_COMPLETIONS_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${mimoApiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      }, context);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      return {
+        ok: false,
+        status: response.status,
+        error: `MiMo API error: ${response.status} - ${errorText}`,
       };
     }
 
@@ -750,35 +805,9 @@ export async function POST(request: NextRequest) {
   const auth = await authenticateRequest(request as unknown as Request);
   if ("error" in auth) return auth.error;
 
-  const tokenPayRequested = ["true", "1"].includes(
-    request.headers.get(TOKENPAY_MODE_HEADER)?.trim().toLowerCase() ?? "",
-  );
-  let tokenPayApiKey: string | null = null;
-  if (tokenPayRequested) {
-    try {
-      tokenPayApiKey = await getConnectedTokenPayApiKey(auth.user.id);
-    } catch (error) {
-      console.error("[TokenPay] Failed to resolve API key", error);
-      return NextResponse.json(
-        { error: "Failed to resolve TokenPay connection" },
-        { status: 500 },
-      );
-    }
-    if (!tokenPayApiKey) {
-      return NextResponse.json(
-        {
-          error: "TokenPay connection is not available",
-          code: "tokenpay_connection_unavailable",
-          recoveryAction: "reauthorize_api_key",
-        },
-        { status: 409 },
-      );
-    }
-  }
-
   const earlyZenmuxKey = request.headers.get("x-zenmux-api-key")?.trim();
   const earlyDashscopeKey = request.headers.get("x-dashscope-api-key")?.trim();
-  const earlyTokendanceKey = tokenPayApiKey || request.headers.get("x-tokendance-api-key")?.trim();
+  const earlyTokendanceKey = request.headers.get("x-tokendance-api-key")?.trim();
   const hasCustomKeys = Boolean(
     (earlyZenmuxKey ?? "") ||
     (earlyDashscopeKey ?? "") ||
@@ -807,10 +836,9 @@ export async function POST(request: NextRequest) {
     if (Array.isArray(body?.requests)) {
       const headerApiKey = request.headers.get("x-zenmux-api-key")?.trim() || null;
       const headerDashscopeKey = request.headers.get("x-dashscope-api-key")?.trim() || null;
-      const headerTokendanceKey = tokenPayApiKey || request.headers.get("x-tokendance-api-key")?.trim() || null;
-      const headerTokendanceBaseUrl = tokenPayRequested
-        ? getTokenPayGatewayUrl()
-        : request.headers.get("x-tokendance-base-url")?.trim() || null;
+      const headerTokendanceKey = request.headers.get("x-tokendance-api-key")?.trim() || null;
+      const headerTokendanceBaseUrl = request.headers.get("x-tokendance-base-url")?.trim() || null;
+      const headerMimoKey = request.headers.get("x-mimo-api-key")?.trim() || null;
       const requests = body.requests as ChatRequestPayload[];
       if (requests.length > MAX_BATCH_REQUESTS) {
         return NextResponse.json(
@@ -825,6 +853,7 @@ export async function POST(request: NextRequest) {
           headerDashscopeKey,
           headerTokendanceKey,
           headerTokendanceBaseUrl,
+          headerMimoKey,
           {
             userId: auth.user.id,
             sessionId,
@@ -842,14 +871,6 @@ export async function POST(request: NextRequest) {
           };
         }))
       );
-      if (
-        tokenPayRequested &&
-        results.some(
-          (result) => !result.ok && result.recoveryAction === "reauthorize_api_key",
-        )
-      ) {
-        await markTokenPayConnectionForReauthorization(auth.user.id);
-      }
       return NextResponse.json({ results });
     }
     const {
@@ -866,8 +887,9 @@ export async function POST(request: NextRequest) {
       response_format,
       provider,
     } = body;
+    // 仅允许 MiMo provider；其他 provider 值被纠正为模型实际对应的 provider（即 mimo）。
     const modelProvider: Provider | null =
-      provider === "dashscope" || provider === "zenmux" || provider === "tokendance" ? provider : getProviderForModel(model);
+      provider === "mimo" ? provider : getProviderForModel(model);
     if (!modelProvider) {
       // Reject unknown models early to avoid mis-routing.
       return NextResponse.json(
@@ -880,11 +902,10 @@ export async function POST(request: NextRequest) {
     }
     const headerApiKey = request.headers.get("x-zenmux-api-key")?.trim();
     const headerDashscopeKey = request.headers.get("x-dashscope-api-key")?.trim();
-    const headerTokendanceKey = tokenPayApiKey || request.headers.get("x-tokendance-api-key")?.trim();
-    const headerTokendanceBaseUrl = tokenPayRequested
-      ? getTokenPayGatewayUrl()
-      : request.headers.get("x-tokendance-base-url")?.trim();
-    const hasAnyCustomKeyHeader = Boolean((headerApiKey ?? "").trim() || (headerDashscopeKey ?? "").trim() || (headerTokendanceKey ?? "").trim());
+    const headerTokendanceKey = request.headers.get("x-tokendance-api-key")?.trim();
+    const headerTokendanceBaseUrl = request.headers.get("x-tokendance-base-url")?.trim();
+    const headerMimoKey = request.headers.get("x-mimo-api-key")?.trim();
+    const hasAnyCustomKeyHeader = Boolean((headerApiKey ?? "").trim() || (headerDashscopeKey ?? "").trim() || (headerTokendanceKey ?? "").trim() || (headerMimoKey ?? "").trim());
     const isDefaultModel = PROJECT_MODELS.some((ref) => ref.model === model);
 
     const modelRefOverride = getModelRef(model);
@@ -962,6 +983,89 @@ export async function POST(request: NextRequest) {
           { error: "此模型需要您提供 TokenDance Key" },
           { status: 401 }
         );
+      }
+      if (modelProvider === "mimo" && !headerMimoKey) {
+        return NextResponse.json(
+          { error: "此模型需要您提供 MiMo API Key" },
+          { status: 401 }
+        );
+      }
+    }
+
+    if (modelProvider === "mimo") {
+      if (hasAnyCustomKeyHeader && !headerMimoKey) {
+        return NextResponse.json(
+          { error: "已启用自定义 Key，但未提供 MiMo API Key（已拒绝回退到系统 Key）" },
+          { status: 401 }
+        );
+      }
+
+      const mimoApiKey = headerMimoKey || process.env.MIMO_API_KEY;
+      if (!mimoApiKey) {
+        return NextResponse.json(
+          { error: "MIMO_API_KEY not configured on server" },
+          { status: 500 }
+        );
+      }
+
+      const requestBody: Record<string, unknown> = {
+        model,
+        messages: processedMessages,
+        temperature: cappedTemperature,
+        // 关闭 MiMo 思考模式：避免答案写入 reasoning_content 导致 content 为空。
+        reasoning: { enabled: false },
+      };
+
+      if (typeof max_tokens === "number" && Number.isFinite(max_tokens)) {
+        requestBody.max_tokens = Math.max(16, Math.floor(max_tokens));
+      }
+
+      if (stream) {
+        requestBody.stream = true;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+
+      let response: Response;
+      try {
+        response = await fetchProvider(MIMO_CHAT_COMPLETIONS_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${mimoApiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        }, attemptContext);
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        return NextResponse.json(
+          { error: `MiMo API error: ${response.status} - ${errorText}` },
+          { status: response.status }
+        );
+      }
+
+      if (stream) {
+        const headers = new Headers();
+        headers.set("Content-Type", "text/event-stream");
+        headers.set("Cache-Control", "no-cache");
+        headers.set("Connection", "keep-alive");
+
+        return trackedStreamResponse(new Response(response.body, { headers }), attemptContext);
+      }
+
+      try {
+        const result = await response.json();
+        await recordAttempt(attemptContext, "success", responseUsage(result));
+        return NextResponse.json(result);
+      } catch (error) {
+        await recordAttempt(attemptContext, "error", { errorCode: "invalid_response" });
+        throw error;
       }
     }
 
@@ -1071,7 +1175,7 @@ export async function POST(request: NextRequest) {
       }
 
       const tokendanceApiKey = headerTokendanceKey || process.env.TOKENDANCE_API_KEY;
-      const tokendanceBaseUrl = headerTokendanceBaseUrl || getTokenPayGatewayUrl();
+      const tokendanceBaseUrl = headerTokendanceBaseUrl || process.env.TOKENDANCE_BASE_URL;
       if (!tokendanceApiKey || !tokendanceBaseUrl) {
         return NextResponse.json(
           { error: "TOKENDANCE_API_KEY or TOKENDANCE_BASE_URL not configured on server" },
@@ -1124,7 +1228,6 @@ export async function POST(request: NextRequest) {
           headers: {
             Authorization: `Bearer ${tokendanceApiKey}`,
             "Content-Type": "application/json",
-            "X-App-URL": getTokenPayAppUrl(),
           },
           body: JSON.stringify(requestBody),
           signal: controller.signal,
@@ -1135,28 +1238,19 @@ export async function POST(request: NextRequest) {
 
       if (!response.ok) {
         const errorText = await response.text();
-        const recoveryAction = readTokenPayRecoveryAction(response);
-        if (tokenPayRequested && recoveryAction === "reauthorize_api_key") {
-          await markTokenPayConnectionForReauthorization(auth.user.id);
-        }
         let parsed: unknown = undefined;
         try {
           parsed = JSON.parse(errorText);
         } catch {
           // ignore
         }
-        const errorResponse = NextResponse.json(
+        return NextResponse.json(
           {
             error: `TokenDance error: ${response.status}`,
             details: parsed ?? errorText,
-            recoveryAction,
           },
           { status: response.status }
         );
-        if (recoveryAction) {
-          errorResponse.headers.set(TOKENPAY_RECOVERY_HEADER, recoveryAction);
-        }
-        return errorResponse;
       }
 
       if (stream) {

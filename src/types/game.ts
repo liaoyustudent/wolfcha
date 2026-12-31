@@ -67,7 +67,7 @@ export type Alignment = "village" | "wolf";
  }
 
 export interface ModelRef {
-  provider: "zenmux" | "dashscope" | "tokendance";
+  provider: "zenmux" | "dashscope" | "tokendance" | "mimo";
   model: string;
   /** Override call-time temperature for this model (e.g. some models only support 1) */
   temperature?: number;
@@ -288,51 +288,26 @@ export interface DailySummaryVoteData {
 }
 
 // Shared model IDs
+// 本项目仅使用小米 MiMo 模型，其他 provider（zenmux/dashscope/tokendance）已废弃。
 export const MODEL_IDS = {
-  zenmux: {
-    geminiFlashLite: "google/gemini-3.5-flash-lite",
-    geminiFlashPreview: "google/gemini-3-flash-preview",
-    deepseek: "deepseek/deepseek-v3.2",
-    gpt52Chat: "openai/gpt-5.2-chat",
-    claudeHaiku45: "anthropic/claude-haiku-4.5",
-    claudeSonnet45: "anthropic/claude-sonnet-4.5",
-    claudeOpus45: "anthropic/claude-opus-4.5",
-    deepseekV4Flash: "deepseek/deepseek-v4-flash",
-    grok4: "x-ai/grok-4.5",
-    glm47: "z-ai/glm-4.7",
-    minimaxM21: "minimax/minimax-m2.1",
-  },
-  dashscope: {
-    deepseek: "deepseek-v3.2",
-  },
-  tokendance: {
-    minimaxM27: "minimax-m2.7",
-    deepseekV4Pro: "deepseek-v4-pro",
-    deepseekV4Flash0731: "deepseek-v4-flash-0731",
-    deepseekV41Flash: "deepseek-v4.1-flash",
-    glm53Flash: "glm-5.3-flash",
-    qwen3Max: "qwen3-max",
-    glm5: "glm-5",
-    kimiK25: "kimi-k2.5",
-    deepseekV32: "deepseek-v3.2",
+  mimo: {
+    pro: "mimo-v2.6-pro",
+    flash: "mimo-v2.6-flash",
   },
 } as const;
 
-const BUILTIN_DEEPSEEK_V41_FLASH_MODEL: ModelRef = {
-  provider: "tokendance",
-  model: MODEL_IDS.tokendance.deepseekV41Flash,
+const BUILTIN_MIMO_FLASH_PLAYER_MODEL: ModelRef = {
+  provider: "mimo",
+  model: MODEL_IDS.mimo.flash,
   reasoning: { enabled: false },
-  decisionReasoning: { enabled: true, effort: "low" },
 };
 
 export const DEFAULT_MODEL_CONFIG = {
-  generator: MODEL_IDS.zenmux.geminiFlashLite,
-  summary: BUILTIN_DEEPSEEK_V41_FLASH_MODEL.model,
-  review: BUILTIN_DEEPSEEK_V41_FLASH_MODEL.model,
+  generator: MODEL_IDS.mimo.flash,
+  summary: MODEL_IDS.mimo.flash,
+  review: MODEL_IDS.mimo.flash,
   validation: {
-    zenmux: MODEL_IDS.zenmux.geminiFlashLite,
-    dashscope: MODEL_IDS.dashscope.deepseek,
-    tokendance: MODEL_IDS.tokendance.minimaxM27,
+    mimo: MODEL_IDS.mimo.flash,
   },
 } as const;
 
@@ -340,52 +315,31 @@ export const DEFAULT_MODEL_CONFIG = {
 export const GENERATOR_MODEL = DEFAULT_MODEL_CONFIG.generator;
 export const SUMMARY_MODEL = DEFAULT_MODEL_CONFIG.summary;
 export const REVIEW_MODEL = DEFAULT_MODEL_CONFIG.review;
-export const ZENMUX_VALIDATION_MODEL = DEFAULT_MODEL_CONFIG.validation.zenmux;
-export const DASHSCOPE_VALIDATION_MODEL = DEFAULT_MODEL_CONFIG.validation.dashscope;
-export const TOKENDANCE_VALIDATION_MODEL = DEFAULT_MODEL_CONFIG.validation.tokendance;
+export const MIMO_VALIDATION_MODEL = DEFAULT_MODEL_CONFIG.validation.mimo;
+
+// MiMo 专属默认模型：上帝/主持（生成、总结、复盘）与场上玩家统一用 flash，
+// 保证本地自玩时开局与每轮响应足够快（Pro 实测单次调用 86~100 秒，体验过慢）。
+export const MIMO_GOD_MODEL = MODEL_IDS.mimo.flash;
 
 export const BUILTIN_PLAYER_MODELS: ModelRef[] = [
-  BUILTIN_DEEPSEEK_V41_FLASH_MODEL,
+  BUILTIN_MIMO_FLASH_PLAYER_MODEL,
 ];
 
 // Default built-in models exposed to the app when custom key is not enabled.
 // This list includes system defaults plus the small built-in player pool.
 export const AVAILABLE_MODELS: ModelRef[] = [
-  BUILTIN_DEEPSEEK_V41_FLASH_MODEL,
+  BUILTIN_MIMO_FLASH_PLAYER_MODEL,
 ];
 
 // Built-in project-key models that the server may call internally.
 // These are intentionally not exposed in the custom-key model selector.
 export const PROJECT_MODELS: ModelRef[] = [
   ...AVAILABLE_MODELS,
-  // Provider-specific validation models for user API key checks.
-  { provider: "dashscope", model: MODEL_IDS.dashscope.deepseek },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.geminiFlashLite },
 ];
 
 // User-selectable models when custom key is enabled.
 export const ALL_MODELS: ModelRef[] = [
-  { provider: "dashscope", model: MODEL_IDS.dashscope.deepseek },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.geminiFlashLite },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.deepseek },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.deepseekV4Flash },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.geminiFlashPreview },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.gpt52Chat },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.claudeHaiku45 },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.claudeSonnet45 },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.claudeOpus45 },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.grok4 },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.glm47, temperature: 1, reasoning: { enabled: false } },
-  { provider: "zenmux", model: MODEL_IDS.zenmux.minimaxM21, temperature: 1, reasoning: { enabled: false } },
-  { provider: "tokendance", model: MODEL_IDS.tokendance.minimaxM27, temperature: 1, reasoning: { enabled: false } },
-  { provider: "tokendance", model: MODEL_IDS.tokendance.deepseekV4Pro, reasoning: { enabled: false } },
-  { provider: "tokendance", model: MODEL_IDS.tokendance.deepseekV4Flash0731, reasoning: { enabled: false } },
-  BUILTIN_DEEPSEEK_V41_FLASH_MODEL,
-  { provider: "tokendance", model: MODEL_IDS.tokendance.glm53Flash, reasoning: { enabled: false } },
-  { provider: "tokendance", model: MODEL_IDS.tokendance.qwen3Max, reasoning: { enabled: false } },
-  { provider: "tokendance", model: MODEL_IDS.tokendance.glm5, temperature: 1, reasoning: { enabled: false } },
-  { provider: "tokendance", model: MODEL_IDS.tokendance.kimiK25, temperature: 1, reasoning: { enabled: false } },
-  { provider: "tokendance", model: MODEL_IDS.tokendance.deepseekV32, reasoning: { enabled: false } },
+  { provider: "mimo", model: MODEL_IDS.mimo.flash, reasoning: { enabled: false } },
 ];
 
 // Models not allowed for in-game players (summary & generation only).

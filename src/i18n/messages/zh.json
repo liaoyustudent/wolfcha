@@ -2288,6 +2288,15 @@
       "note": "DeepSeek / Qwen / Kimi 等",
       "short": "百炼"
     },
+    "mimo": {
+      "label": "MiMo API Key",
+      "placeholder": "可选：小米 MiMo（MiMo-V2.6 等）",
+      "hide": "隐藏 MiMo API Key",
+      "show": "显示 MiMo API Key",
+      "get": "获取 MiMo Key",
+      "note": "MiMo-V2.6-Pro / flash 等",
+      "short": "MiMo"
+    },
     "tokendance": {
       "label": "TokenDance API Key",
       "placeholder": "请输入 TokenDance API Key",

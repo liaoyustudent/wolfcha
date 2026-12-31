@@ -1,8 +1,5 @@
 import {
-  getDashscopeApiKey,
-  getTokendanceApiKey,
-  getTokendanceBaseUrl,
-  getZenmuxApiKey,
+  getMimoApiKey,
   getModelSource,
   isCustomKeyEnabled,
   setTokenPayConnected,
@@ -12,11 +9,6 @@ import { ALL_MODELS, AVAILABLE_MODELS, PROJECT_MODELS, type ModelRef } from "@/t
 import { gameStatsTracker } from "@/hooks/useGameStats";
 import { gameSessionTracker } from "@/lib/game-session-tracker";
 import { getAuthHeaders } from "@/lib/auth-headers";
-import {
-  getTokenPayTopUpRetryIndexes,
-  requestTokenPayTopUp,
-  retryTokenPayRequestAfterTopUp,
-} from "@/lib/tokenpay-recovery";
 import { GAME_SESSION_EXPIRED_CODE } from "@/lib/game-session-policy";
 import { parseLLMJson } from "./llm-json";
 import { generateUUID } from "./utils";
@@ -37,7 +29,7 @@ export interface LLMMessage {
   reasoning_details?: unknown;
 }
 
-type Provider = "zenmux" | "dashscope" | "tokendance";
+type Provider = "zenmux" | "dashscope" | "tokendance" | "mimo";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -48,7 +40,7 @@ function getProviderForModel(model: string): Provider {
   const modelRef =
     ALL_MODELS.find((ref) => ref.model === model) ??
     PROJECT_MODELS.find((ref) => ref.model === model);
-  return modelRef?.provider ?? "zenmux";
+  return modelRef?.provider ?? "mimo";
 }
 
 // When using built-in keys (custom disabled), only project-key models are allowed.
@@ -56,8 +48,7 @@ function getProviderForModel(model: string): Provider {
 // model to avoid requiring a user-supplied key after the toggle is turned off.
 function resolveModelForBuiltin(model: string): string {
   if (PROJECT_MODELS.some((r) => r.model === model)) return model;
-  const m =
-    AVAILABLE_MODELS.find((r) => r.provider === "zenmux") ?? AVAILABLE_MODELS[0];
+  const m = AVAILABLE_MODELS[0];
   return m?.model ?? model;
 }
 
@@ -65,17 +56,7 @@ export function resolveApiKeySource(model: string): ApiKeySource {
   const source = getModelSource();
   if (source === "project") return "project";
   if (source === "tokenpay") return "user";
-
-  const provider = getProviderForModel(model);
-  if (provider === "dashscope") {
-    return getDashscopeApiKey() ? "user" : "project";
-  }
-  if (provider === "tokendance") {
-    return getTokendanceApiKey() && getTokendanceBaseUrl()
-      ? "user"
-      : "project";
-  }
-  return getZenmuxApiKey() ? "user" : "project";
+  return getMimoApiKey() ? "user" : "project";
 }
 
 function resolveModelForSource(source: ModelSource, model: string): string {
@@ -104,17 +85,9 @@ function buildModelSourceHeaders(source: ModelSource): Record<string, string> {
   if (source === "project") return {};
   if (source === "tokenpay") return { "X-TokenPay-Mode": "true" };
 
-  const zenmuxApiKey = getZenmuxApiKey();
-  const dashscopeApiKey = getDashscopeApiKey();
-  const tokendanceApiKey = getTokendanceApiKey();
-  const tokendanceBaseUrl = getTokendanceBaseUrl();
+  const mimoApiKey = getMimoApiKey();
   return {
-    ...(zenmuxApiKey ? { "X-Zenmux-Api-Key": zenmuxApiKey } : {}),
-    ...(dashscopeApiKey ? { "X-Dashscope-Api-Key": dashscopeApiKey } : {}),
-    ...(tokendanceApiKey ? { "X-Tokendance-Api-Key": tokendanceApiKey } : {}),
-    ...(tokendanceApiKey && tokendanceBaseUrl
-      ? { "X-Tokendance-Base-Url": tokendanceBaseUrl }
-      : {}),
+    ...(mimoApiKey ? { "X-Mimo-Api-Key": mimoApiKey } : {}),
   };
 }
 
@@ -443,6 +416,7 @@ async function fetchWithTokenPayRecovery(
   modelSource: ModelSource,
   logicalRequestId: string,
 ): Promise<Response> {
+  // 本地自玩模式：无 TokenPay 来源，等价于普通带重试的请求。
   const attemptSequence = { current: 0 };
   const response = await fetchWithRetry(
     input,
@@ -453,18 +427,7 @@ async function fetchWithTokenPayRecovery(
     attemptSequence,
   );
   init.signal?.throwIfAborted();
-  if (response.ok || modelSource !== "tokenpay") return response;
-  return retryTokenPayRequestAfterTopUp(
-    response,
-    () => fetchWithRetry(
-      input,
-      init,
-      maxAttempts,
-      modelSource,
-      logicalRequestId,
-      attemptSequence,
-    ),
-  );
+  return response;
 }
 
 /** 剥离 MiniMax 等模型在 content 中嵌入的 <think>...</think> 思考块 */
@@ -721,9 +684,7 @@ export async function generateCompletion(
 
   console.log("[LLM] generateCompletion:", {
     modelSource: effectiveSource,
-    hasZenmuxKey: !!headers["X-Zenmux-Api-Key"],
-    hasDashscopeKey: !!headers["X-Dashscope-Api-Key"],
-    hasTokendanceKey: !!headers["X-Tokendance-Api-Key"],
+    hasMimoKey: !!headers["X-Mimo-Api-Key"],
     model: resolvedModel.model,
   });
 
@@ -792,8 +753,13 @@ export async function generateCompletion(
     completionTokens: result.usage?.completion_tokens,
   });
 
+  // reasoning_content 是私有思考过程，绝不能当作正文返回给下游（会污染结构化 JSON 解析）。
+  // 服务端已对 MiMo 关闭 reasoning，正常时 content 一定有值；为空就如实返回空，不混入思考内容。
+  const rawContent =
+    typeof assistantMessage.content === "string" ? assistantMessage.content : "";
+
   return {
-    content: stripReasoningArtifacts(assistantMessage.content),
+    content: stripReasoningArtifacts(rawContent),
     reasoning_details: assistantMessage.reasoning_details,
     raw: result,
   };
@@ -802,12 +768,11 @@ export async function generateCompletion(
 export async function generateCompletionBatch(
   requests: GenerateOptions[]
 ): Promise<BatchCompletionResult[]> {
-  return generateCompletionBatchInternal(requests, true);
+  return generateCompletionBatchInternal(requests);
 }
 
 async function generateCompletionBatchInternal(
   requests: GenerateOptions[],
-  allowTopUpRecovery: boolean,
 ): Promise<BatchCompletionResult[]> {
   if (!Array.isArray(requests) || requests.length === 0) return [];
 
@@ -881,27 +846,16 @@ async function generateCompletionBatchInternal(
     if (!assistantMessage) {
       return { ok: false, error: "No response from model" };
     }
+    // reasoning_content 是私有思考过程，绝不能当作正文返回给下游。
+    const rawContent =
+      typeof assistantMessage.content === "string" ? assistantMessage.content : "";
     return {
       ok: true,
-      content: stripReasoningArtifacts(assistantMessage.content),
+      content: stripReasoningArtifacts(rawContent),
       reasoning_details: assistantMessage.reasoning_details,
       raw,
     };
   });
-
-  if (allowTopUpRecovery && effectiveSource === "tokenpay") {
-    const retryIndexes = getTokenPayTopUpRetryIndexes(results);
-    if (retryIndexes.length > 0 && await requestTokenPayTopUp()) {
-      const retriedResults = await generateCompletionBatchInternal(
-        retryIndexes.map((index) => requests[index]),
-        false,
-      );
-      retryIndexes.forEach((originalIndex, retryIndex) => {
-        const retriedResult = retriedResults[retryIndex];
-        if (retriedResult) parsedResults[originalIndex] = retriedResult;
-      });
-    }
-  }
 
   return parsedResults;
 }
@@ -1009,9 +963,15 @@ export async function* generateCompletionStream(
     const deltaPayload = firstChoice && isRecord(firstChoice.delta)
       ? firstChoice.delta
       : null;
+    // MiMo 会把思考过程写进 reasoning_content 且先于 content 到达。
+    // reasoning_content 是私有思考，绝不能当作正文返回给下游：
+    // 否则会污染 JSON 解析（发言/投票等结构化输出），导致解析失败、发言兜底成空话。
+    // 这里只取真正的 content，reasoning_content 直接丢弃。
+    const deltaContent =
+      typeof deltaPayload?.content === "string" ? deltaPayload.content : "";
     return {
       done: false,
-      content: typeof deltaPayload?.content === "string" ? deltaPayload.content : "",
+      content: deltaContent,
     };
   };
 
@@ -1108,12 +1068,8 @@ export async function generateJSON<T>(
     }
   }
 
-  const shouldForceJsonObject =
-    !options.response_format && getProviderForModel(options.model) === "zenmux";
-
   const result = await generateCompletion({
     ...options,
-    ...(shouldForceJsonObject ? { response_format: { type: "json_object" as const } } : {}),
     messages: messagesWithFormat,
   });
   return parseJsonTolerant<T>(result.content);

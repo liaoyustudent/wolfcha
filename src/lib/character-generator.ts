@@ -20,6 +20,7 @@ import {
   getGeneratorModel,
   getSelectedModels,
   hasDashscopeKey,
+  hasMimoKey,
   hasTokendanceKey,
   hasZenmuxKey,
   isCustomKeyEnabled,
@@ -92,6 +93,7 @@ export const sampleModelRefs = (count: number): ModelRef[] => {
     if (hasZenmuxKey()) allowedProviders.add("zenmux");
     if (hasDashscopeKey()) allowedProviders.add("dashscope");
     if (hasTokendanceKey()) allowedProviders.add("tokendance");
+    if (hasMimoKey()) allowedProviders.add("mimo");
     if (allowedProviders.size === 0) return defaultPool;
 
     // Filter by allowed providers, then exclude non-player models

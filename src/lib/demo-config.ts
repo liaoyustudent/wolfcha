@@ -1,5 +1,3 @@
-import { fetchWithTimeout } from "@/lib/request-timeout";
-
 export type DemoModePublicConfigSnapshot = {
   source: "database";
   enabled: boolean;
@@ -9,11 +7,7 @@ export type DemoModePublicConfigSnapshot = {
   serverNow: string;
 };
 
-const DEMO_CONFIG_ENDPOINT = "/api/demo-config";
-const DEMO_CONFIG_TIMEOUT_MS = 10_000;
-
 let cachedDemoModeConfig: DemoModePublicConfigSnapshot | null = null;
-let inFlightDemoModeConfigRequest: Promise<DemoModePublicConfigSnapshot> | null = null;
 
 export function getDefaultDemoModeConfigSnapshot(now: Date = new Date()): DemoModePublicConfigSnapshot {
   return {
@@ -38,52 +32,16 @@ export function isCachedDemoModeActiveClient(): boolean {
   return cachedDemoModeConfig?.active ?? false;
 }
 
-export async function fetchDemoModeConfigClient(forceRefresh = false): Promise<DemoModePublicConfigSnapshot> {
-  if (!forceRefresh && cachedDemoModeConfig) {
-    return cachedDemoModeConfig;
-  }
-
-  if (!forceRefresh && inFlightDemoModeConfigRequest) {
-    return inFlightDemoModeConfigRequest;
-  }
-
-  const request = fetchWithTimeout(DEMO_CONFIG_ENDPOINT, {
-    method: "GET",
-    cache: "no-store",
-  }, DEMO_CONFIG_TIMEOUT_MS)
-    .then(async (response) => {
-      if (!response.ok) {
-        throw new Error(`Failed to fetch demo config: ${response.status}`);
-      }
-
-      const payload = (await response.json()) as Partial<DemoModePublicConfigSnapshot>;
-      const snapshot: DemoModePublicConfigSnapshot = {
-        source: "database",
-        enabled: payload.enabled === true,
-        active: payload.active === true,
-        startsAt: typeof payload.startsAt === "string" ? payload.startsAt : null,
-        expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
-        serverNow:
-          typeof payload.serverNow === "string"
-            ? payload.serverNow
-            : new Date().toISOString(),
-      };
-
-      setCachedDemoModeConfig(snapshot);
-      return snapshot;
-    })
-    .catch((error) => {
-      console.error("[demo-config] Failed to fetch client config", error);
-      const fallback = getDefaultDemoModeConfigSnapshot();
-      setCachedDemoModeConfig(fallback);
-      return fallback;
-    })
-    .finally(() => {
-      if (inFlightDemoModeConfigRequest === request) {
-        inFlightDemoModeConfigRequest = null;
-      }
-    });
-
-  inFlightDemoModeConfigRequest = request;
-  return request;
+export async function fetchDemoModeConfigClient(): Promise<DemoModePublicConfigSnapshot> {
+  // 本地自玩模式：始终返回「演示模式激活」快照，绕过登录与额度扣减，游客直接免费无限玩。
+  const alwaysActive: DemoModePublicConfigSnapshot = {
+    source: "database",
+    enabled: true,
+    active: true,
+    startsAt: null,
+    expiresAt: null,
+    serverNow: new Date().toISOString(),
+  };
+  setCachedDemoModeConfig(alwaysActive);
+  return alwaysActive;
 }

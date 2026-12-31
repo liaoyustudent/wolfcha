@@ -1,17 +1,13 @@
 import {
-  getMinimaxApiKey,
-  getMinimaxGroupId,
+  getMimoApiKey,
   getModelSource,
-  getTokendanceApiKey,
-  getTokendanceBaseUrl,
-  hasMinimaxKey,
-  hasTokendanceKey,
+  hasMimoKey,
   isAiVoiceAvailable,
 } from "@/lib/api-keys";
 import { getAuthHeaders } from "@/lib/auth-headers";
 import { gameSessionTracker } from "@/lib/game-session-tracker";
 
-export type TtsProvider = "minimax" | "tokendance";
+export type TtsProvider = "mimo";
 
 export interface AudioTask {
   id: string;
@@ -23,7 +19,7 @@ export interface AudioTask {
   ttsProvider?: TtsProvider;
 }
 
-export function makeAudioTaskId(voiceId: string, text: string, ttsProvider: TtsProvider = "minimax") {
+export function makeAudioTaskId(voiceId: string, text: string, ttsProvider: TtsProvider = "mimo") {
   return `${ttsProvider}::${voiceId}::${text}`;
 }
 
@@ -47,15 +43,9 @@ export class AudioManager {
     const sessionId = gameSessionTracker.getSessionId();
     if (sessionId) headers["X-Game-Session-Id"] = sessionId;
 
-    if (provider === "tokendance" && getModelSource() === "custom" && hasTokendanceKey()) {
-      headers["X-Tokendance-Api-Key"] = getTokendanceApiKey();
-      headers["X-Tokendance-Base-Url"] = getTokendanceBaseUrl();
-    }
-
-    // TTS only uses user-supplied credentials while custom keys are active.
-    if (provider === "minimax" && getModelSource() === "custom" && hasMinimaxKey()) {
-      headers["X-Minimax-Api-Key"] = getMinimaxApiKey();
-      headers["X-Minimax-Group-Id"] = getMinimaxGroupId();
+    // TTS 使用用户自备的 MiMo Key（与 LLM 对话共用同一个 Key）。
+    if (provider === "mimo" && getModelSource() === "custom" && hasMimoKey()) {
+      headers["X-Mimo-Api-Key"] = getMimoApiKey();
     }
     return headers;
   }
@@ -113,13 +103,10 @@ export class AudioManager {
   }
 
   private async fetchAndCache(task: AudioTask) {
-    if (!isAiVoiceAvailable()) throw new Error("Character voice requires your own TTS API key");
-    // A character's LLM provider does not determine which TTS key the user owns.
-    const ttsProvider: TtsProvider = task.ttsProvider === "tokendance" && hasTokendanceKey()
-      ? "tokendance"
-      : hasMinimaxKey() ? "minimax" : "tokendance";
+    if (!isAiVoiceAvailable()) throw new Error("Character voice requires your MiMo TTS API key");
+    const ttsProvider: TtsProvider = "mimo";
     const headers = await this.buildTtsHeaders(ttsProvider);
-    if (!headers["X-Tokendance-Api-Key"] && !headers["X-Minimax-Api-Key"]) {
+    if (!headers["X-Mimo-Api-Key"]) {
       throw new Error("Character voice credentials changed before the request");
     }
     const response = await fetch("/api/tts", {

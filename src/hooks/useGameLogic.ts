@@ -52,7 +52,6 @@ import {
 } from "@/lib/game-flow-controller";
 import { playNarrator } from "@/lib/narrator-audio-player";
 import { PhaseManager } from "@/game/core/PhaseManager";
-import { supabase } from "@/lib/supabase";
 import { gameStatsTracker } from "@/hooks/useGameStats";
 import { gameSessionTracker } from "@/lib/game-session-tracker";
 import { continueAfterHunterShotWithBadgeTransfer } from "@/lib/hunter-badge-flow";
@@ -510,17 +509,8 @@ export function useGameLogic() {
   // ============================================
   // 特殊事件处理
   // ============================================
-  // 缓存 access token 用于游戏会话保存
+  // 本地自玩模式：无登录，access token 恒为空，游戏会话走游客身份。
   const accessTokenRef = useRef<string | null>(null);
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      accessTokenRef.current = session?.access_token ?? null;
-    });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_, session) => {
-      accessTokenRef.current = session?.access_token ?? null;
-    });
-    return () => subscription.unsubscribe();
-  }, []);
 
   const getAccessToken = useCallback((): string | null => {
     return accessTokenRef.current;

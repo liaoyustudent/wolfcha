@@ -45,5 +45,11 @@ ai-logs.json
 ai-logs.jsonl
 /dry-runs/
 
+# local game session records (本地对局记录)
+/data/
+
 # windsurf rules (local only)
 .windsurf/rules/renewlog.md
+
+# WorkBuddy local project data (agent memory/logs)
+.workbuddy/
